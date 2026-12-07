@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Validate capture payload bounds and close output on failure.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -42,8 +44,16 @@ public class RidfWriter {
 
     public RidfWriter(File file) throws IOException {
         out = new BufferedOutputStream(new FileOutputStream(file));
-        out.write(FILE_HEADER);
-        Log.i(TAG, "writing RIDF capture to " + file);
+        try {
+            out.write(FILE_HEADER);
+        } catch (IOException error) {
+            try {
+                out.close();
+            } catch (IOException closeError) {
+                error.addSuppressed(closeError);
+            }
+            throw error;
+        }
     }
 
     /**
@@ -91,7 +101,6 @@ public class RidfWriter {
 
     public synchronized void close() {
         try {
-            out.flush();
             out.close();
         } catch (IOException e) {
             Log.e(TAG, "close failed", e);
@@ -118,7 +127,7 @@ public class RidfWriter {
     // The ODID payload starts after the AD structure header of the service
     // data advertisement; mirrors the offset used by the parser.
     public static byte[] odidPayload(byte[] data, int offset) {
-        if (data == null || data.length <= offset)
+        if (data == null || offset < 0 || data.length <= offset || data.length - offset > 255)
             return null;
         byte[] payload = new byte[data.length - offset];
         System.arraycopy(data, offset, payload, 0, payload.length);

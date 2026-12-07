@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Identify tile requests, retain bounded trails, and release map observers with the view.
+
 /*
  * Open Drone ID on Open Street Map(OSM) Example.
  *
@@ -51,6 +53,7 @@ import java.util.List;
 import java.util.Objects;
 
 public class AircraftOsMapView extends Fragment {
+    private static final int MAX_TRAIL_POINTS = 128;
     private static final String TAG = "AircraftOsvMapView";
     private Context context;
     private MapView osvMap;
@@ -100,7 +103,6 @@ public class AircraftOsMapView extends Fragment {
                     return;
                 }
                 GeoPoint gp = new GeoPoint(object.getLocation().getLatitude(), object.getLocation().getLongitude());
-                Log.i(TAG, "centering on " + object + " at " + gp);
                 if (last != null && last.marker != null) {
                     last.marker.setAlpha(0.5f);
                     if (last.markerPilot != null) {
@@ -151,6 +153,8 @@ public class AircraftOsMapView extends Fragment {
         Log.d(TAG, "onViewCreated()");
         context = getContext();
         Configuration.getInstance().load(context, PreferenceManager.getDefaultSharedPreferences(context));
+        Configuration.getInstance().setUserAgentValue("OpenDroneID-Receiver/" +
+                getString(R.string.app_version) + " (+https://github.com/opendroneid/receiver-android)");
 
         osvMap = view.findViewById(R.id.map);
         osvMap.setTileSource(TileSourceFactory.MAPNIK);
@@ -158,6 +162,14 @@ public class AircraftOsMapView extends Fragment {
 
         setupModel();
         setMapSettings();
+    }
+
+    @Override
+    public void onDestroyView() {
+        allAircraftObserver.onChanged(java.util.Collections.emptySet());
+        osvMap = null;
+        context = null;
+        super.onDestroyView();
     }
 
     public void setMapSettings() {
@@ -192,9 +204,9 @@ public class AircraftOsMapView extends Fragment {
 
         MapObserver(AircraftObject active) {
             aircraft = active;
-            aircraft.location.observe(AircraftOsMapView.this, this);
-            aircraft.system.observe(AircraftOsMapView.this, systemObserver);
-            polylineData = new ArrayList<>();
+            polylineData = new ArrayList<>(MAX_TRAIL_POINTS);
+            aircraft.location.observe(getViewLifecycleOwner(), this);
+            aircraft.system.observe(getViewLifecycleOwner(), systemObserver);
         }
 
         void stop() {
@@ -295,16 +307,15 @@ public class AircraftOsMapView extends Fragment {
                 zoom = true;
             }
 
-            // make marker line
-            if (polyline != null) {
-                osvMap.getOverlays().remove(polyline);
-                polyline = null;
+            if (polyline == null) {
+                polyline = new Polyline();
+                polyline.getOutlinePaint().setColor(Color.RED);
+                osvMap.getOverlays().add(polyline);
             }
-            polyline = new Polyline();
+            if (polylineData.size() == MAX_TRAIL_POINTS)
+                polylineData.remove(0);
             polylineData.add(geoPoint);
             polyline.setPoints(polylineData);
-            polyline.getOutlinePaint().setColor(Color.RED);
-            osvMap.getOverlays().add(polyline);
             osvMap.invalidate();
 
             // move map position

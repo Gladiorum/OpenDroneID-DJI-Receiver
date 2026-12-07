@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="monitor_label_start">Démarrer la surveillance</string>
+    <string name="monitor_label_stop">Arrêter la surveillance</string>
+    <string name="monitor_label_status">État de la surveillance</string>
+    <string name="monitor_label_settings">Paramètres de surveillance</string>
+    <string name="monitor_label_history">Historique des détections</string>
+    <string name="monitor_label_audible_alerts">Alertes sonores de détection</string>
+    <string name="monitor_label_alert_sound">Son de l’alerte</string>
+    <string name="monitor_label_preview_sound">Écouter le son</string>
+</resources>

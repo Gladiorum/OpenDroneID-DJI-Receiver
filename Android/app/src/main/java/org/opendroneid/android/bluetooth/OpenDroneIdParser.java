@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Validate received data before use and encode exported text safely.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -8,15 +10,14 @@ package org.opendroneid.android.bluetooth;
 
 import androidx.annotation.NonNull;
 
-import android.util.Log;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import org.opendroneid.android.Constants;
+import org.opendroneid.android.log.CsvText;
 import org.opendroneid.android.log.LogMessageEntry;
 
 public class OpenDroneIdParser {
-    private static final String TAG = "OpenDroneIdParser";
     private static final String DELIM = Constants.DELIM;
 
     public enum Type {
@@ -87,7 +88,7 @@ public class OpenDroneIdParser {
         public String toCsvString() {
             return idType + DELIM
                     + uaType + DELIM
-                    + new String(uasId) + DELIM;
+                    + CsvText.encode(new String(uasId, java.nio.charset.StandardCharsets.UTF_8)) + DELIM;
         }
 
         @Override @NonNull
@@ -287,7 +288,7 @@ public class OpenDroneIdParser {
         @Override
         public String toCsvString() {
             return descriptionType + DELIM
-                    + new String(operationDescription) + DELIM;
+                    + CsvText.encode(new String(operationDescription, java.nio.charset.StandardCharsets.UTF_8)) + DELIM;
         }
 
         @Override @NonNull
@@ -388,7 +389,7 @@ public class OpenDroneIdParser {
         @Override
         public String toCsvString() {
             return operatorIdType + DELIM
-                    + new String(operatorId) + DELIM;
+                    + CsvText.encode(new String(operatorId, java.nio.charset.StandardCharsets.UTF_8)) + DELIM;
         }
         @Override @NonNull
         public String toString() {
@@ -445,7 +446,7 @@ public class OpenDroneIdParser {
     static Message<Payload> parseData(byte[] payload, int offset, long timestamp,
                                       LogMessageEntry logMessageEntry,
                                       android.location.Location receiverLocation) {
-        if (offset <= 0 || payload.length < offset + Constants.MAX_MESSAGE_SIZE)
+        if (offset <= 0 || !hasMessage(payload, offset))
             return null;
 
         int msgCounter = payload[offset - 1] & 0xFF;
@@ -455,7 +456,7 @@ public class OpenDroneIdParser {
     static Message<Payload> parseMessage(byte[] payload, int offset, long timestamp,
                                          LogMessageEntry logMessageEntry,
                                          android.location.Location receiverLocation, int msgCounter) {
-        if (payload.length < offset + Constants.MAX_MESSAGE_SIZE)
+        if (!hasMessage(payload, offset))
             return null;
 
         ByteBuffer byteBuffer = ByteBuffer.wrap(payload, offset, Constants.MAX_MESSAGE_SIZE);
@@ -465,10 +466,8 @@ public class OpenDroneIdParser {
         int b = byteBuffer.get() & 0xFF;
         int type = (b & 0xF0) >> 4;
         header.type = Type.fromId(type);
-        if (header.type == null) {
-            Log.e(TAG, "Header type unknown");
+        if (header.type == null)
             return null;
-        }
         header.version = b & 0x0F;
 
         Payload payloadObj = switch (header.type) {
@@ -480,11 +479,22 @@ public class OpenDroneIdParser {
             case OPERATOR_ID -> parseOperatorID(byteBuffer);
             case MESSAGE_PACK -> parseMessagePack(payload, offset);
         };
+        if (payloadObj == null)
+            return null;
         Message<Payload> message = new Message<>(header, payloadObj, timestamp, msgCounter);
         logMessageEntry.setMsgVersion(message.header.version);
         if (header.type != Type.MESSAGE_PACK)
             logMessageEntry.add(message);
         return message;
+    }
+
+    private static boolean hasMessage(byte[] payload, int offset) {
+        return payload != null && offset >= 0 && offset <= payload.length - Constants.MAX_MESSAGE_SIZE;
+    }
+
+    private static boolean validCoordinates(int latitude, int longitude) {
+        return latitude >= -900_000_000 && latitude <= 900_000_000
+                && longitude >= -1_800_000_000 && longitude <= 1_800_000_000;
     }
 
     private static BasicId parseBasicId(ByteBuffer byteBuffer) {
@@ -513,6 +523,8 @@ public class OpenDroneIdParser {
 
         location.droneLat = byteBuffer.getInt();
         location.droneLon = byteBuffer.getInt();
+        if (!validCoordinates(location.droneLat, location.droneLon))
+            return null;
 
         location.altitudePressure = byteBuffer.getShort() & 0xFFFF;
         location.altitudeGeodetic = byteBuffer.getShort() & 0xFFFF;
@@ -528,12 +540,11 @@ public class OpenDroneIdParser {
         location.timeAccuracy = byteBuffer.get() & 0x0F;
 
         // Use an older retrieved receiver location to calculate the distance to the drone
-        if (location.droneLat != 0 && location.droneLon != 0) {
+        if (receiverLocation != null && (location.droneLat != 0 || location.droneLon != 0)) {
             android.location.Location droneLoc = new android.location.Location("");
             droneLoc.setLatitude(location.getLatitude());
             droneLoc.setLongitude(location.getLongitude());
-            if (receiverLocation != null)
-                location.distance = receiverLocation.distanceTo(droneLoc);
+            location.distance = receiverLocation.distanceTo(droneLoc);
         }
 
         return location;
@@ -592,6 +603,8 @@ public class OpenDroneIdParser {
         s.classificationType = (b & 0x1C) >> 2;
         s.operatorLatitude = byteBuffer.getInt();
         s.operatorLongitude = byteBuffer.getInt();
+        if (!validCoordinates(s.operatorLatitude, s.operatorLongitude))
+            return null;
         s.areaCount = byteBuffer.getShort() & 0xFFFF;
         s.areaRadius = byteBuffer.get() & 0xFF;
         s.areaCeiling = byteBuffer.getShort() & 0xFFFF;
@@ -623,7 +636,7 @@ public class OpenDroneIdParser {
         if (messagePack.messageSize != Constants.MAX_MESSAGE_SIZE ||
             messagePack.messagesInPack <= 0 ||
             messagePack.messagesInPack > Constants.MAX_MESSAGES_IN_PACK ||
-            payload.length < offset + 1 + 2 + messagePack.messageSize*messagePack.messagesInPack)
+            messagePack.messageSize * messagePack.messagesInPack > payload.length - offset - 3)
             return null;
 
         // Now that we know how much data is in the message, re-wrap and extract the data

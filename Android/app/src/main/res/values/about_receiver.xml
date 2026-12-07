@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="receiver_about_title">About</string>
+    <string name="receiver_about_message">OpenDroneID DJI Receiver %1$s\n\nBased on the OpenDroneID Android Receiver by the OpenDroneID contributors.\nhttps://github.com/opendroneid/receiver-android\n\nIndependent fork maintained by Robert Schryvers. Developed with AI assistance from OpenAI Codex.\n\nLicensed under Apache 2.0. Map data © OpenStreetMap contributors.\n\nThis independent project has no affiliation with or endorsement from DJI or the upstream developers.</string>
+</resources>

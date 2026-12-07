@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Add landscape monitoring, local encounter controls, upstream attribution, and bounded track management.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -18,7 +20,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,8 +33,8 @@ import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import androidx.fragment.app.FragmentTransaction;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AlertDialog;
 
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -38,18 +43,19 @@ import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.WindowManager;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.google.android.gms.location.FusedLocationProviderClient;
-import com.google.android.gms.location.LocationCallback;
-import com.google.android.gms.location.LocationRequest;
-import com.google.android.gms.location.LocationResult;
-import com.google.android.gms.location.LocationServices;
-import com.google.android.gms.location.Priority;
 import com.google.android.material.snackbar.Snackbar;
 
-import org.opendroneid.android.BuildConfig;
 import org.opendroneid.android.Constants;
 import org.opendroneid.android.PermissionUtils;
 import org.opendroneid.android.R;
@@ -57,27 +63,36 @@ import org.opendroneid.android.log.LogWriter;
 import org.opendroneid.android.bluetooth.BluetoothScanner;
 import org.opendroneid.android.bluetooth.WiFiNaNScanner;
 import org.opendroneid.android.bluetooth.WiFiBeaconScanner;
-import org.opendroneid.android.bluetooth.OpenDroneIdDataManager;
 import org.opendroneid.android.data.AircraftObject;
 
 import java.io.File;
-import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Set;
 
 public class DebugActivity extends AppCompatActivity {
-    BluetoothScanner btScanner;
-    WiFiNaNScanner wiFiNaNScanner;
-    WiFiBeaconScanner wiFiBeaconScanner;
 
     private AircraftViewModel mModel;
-    OpenDroneIdDataManager dataManager;
 
-    public LocationRequest locationRequest;
-    public LocationCallback locationCallback;
-    public FusedLocationProviderClient mFusedLocationClient;
+    private LocationManager locationManager;
+    private final LocationListener receiverLocationListener = new LocationListener() {
+        @Override
+        public void onLocationChanged(@NonNull Location location) {
+            mModel.dataManager.receiverLocation = location;
+        }
+
+        // Android 10 requires this callback even when the app ignores provider status.
+        @SuppressWarnings("deprecation")
+        @Override
+        public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+        @Override
+        public void onProviderEnabled(@NonNull String provider) {}
+
+        @Override
+        public void onProviderDisabled(@NonNull String provider) {}
+    };
 
     private static final String TAG = DebugActivity.class.getSimpleName();
 
@@ -86,14 +101,11 @@ public class DebugActivity extends AppCompatActivity {
     public static final String SHARED_PREF_ENABLE_RIDF_LOG = "EnableRidfLog";
     private MenuItem mMenuLogItem;
 
-    private AircraftMapView mMapView;
-
-    private File loggerFile;
-    private LogWriter logger;
-
     private Handler handler;
     private Runnable runnableCode;
 
+    private ActivityResultLauncher<String> historyExportLauncher;
+    private TextView monitoringStatus;
     private ActivityResultLauncher<Intent> bluetoothEnableLauncher;
     private ActivityResultLauncher<Intent> wifiEnableLauncher;
 
@@ -101,19 +113,11 @@ public class DebugActivity extends AppCompatActivity {
     public boolean onCreateOptionsMenu(Menu menu) {
         MenuInflater inflater = getMenuInflater();
         inflater.inflate(R.menu.main_menu, menu);
+        menu.findItem(R.id.monitor_toggle).setTitle(mModel.monitoring.enabled()
+                ? R.string.monitor_label_stop : R.string.monitor_label_start);
         mMenuLogItem = menu.findItem(R.id.menu_log);
         mMenuLogItem.setChecked(getLogEnabled());
         menu.findItem(R.id.menu_ridf_log).setChecked(getRidfLogEnabled());
-        MenuItem mapTypeItem = menu.findItem(R.id.maptype);
-        if (mapTypeItem != null) {
-            mapTypeItem.setVisible(BuildConfig.USE_GOOGLE_MAPS);
-        }
-        if (BuildConfig.USE_GOOGLE_MAPS) {
-            MenuItem hybridItem = menu.findItem(R.id.maptypeHYBRID);
-            if (hybridItem != null) {
-                hybridItem.setChecked(true);
-            }
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             checkBluetoothSupport(menu);
@@ -160,13 +164,51 @@ public class DebugActivity extends AppCompatActivity {
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
 
-        if (id == R.id.clear) {
-            dataManager.getAircraft().clear();
-            mModel.setAllAircraft(dataManager.getAircraft());
+        if (id == R.id.monitor_toggle) {
+            boolean start = !mModel.monitoring.enabled();
+            if (!start)
+                mModel.stopReception();
+            mModel.monitoring.setEnabled(start);
+            if (start)
+                mModel.startReception();
+            applyMonitoringWindow();
+            invalidateOptionsMenu();
+            return true;
+        } else if (id == R.id.monitor_status) {
+            showMonitoringStatus();
+            return true;
+        } else if (id == R.id.monitor_settings) {
+            showMonitoringSettings();
+            return true;
+        } else if (id == R.id.monitor_history) {
+            mModel.monitoring.recent(history -> {
+                if (isFinishing() || isDestroyed())
+                    return;
+                new AlertDialog.Builder(this).setTitle("Recent detections")
+                        .setMessage(history)
+                        .setPositiveButton("Export CSV", (dialog, which) ->
+                                historyExportLauncher.launch("remote-id-detections.csv"))
+                        .setNegativeButton(android.R.string.ok, null)
+                        .show();
+            });
+            return true;
+        } else if (id == R.id.clear) {
+            mModel.dataManager.getAircraft().clear();
+            mModel.setAllAircraft(mModel.dataManager.getAircraft());
             LogWriter.bumpSession();
             return true;
         } else if (id == R.id.help) {
             showHelpMenu();
+            return true;
+        } else if (id == R.id.receiver_about) {
+            AlertDialog about = new AlertDialog.Builder(this)
+                    .setTitle(R.string.receiver_about_title)
+                    .setMessage(getString(R.string.receiver_about_message, getString(R.string.app_version)))
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            TextView message = about.findViewById(android.R.id.message);
+            if (message != null)
+                android.text.util.Linkify.addLinks(message, android.text.util.Linkify.WEB_URLS);
             return true;
         } else if (id == R.id.menu_log) {
             boolean enabled = !getLogEnabled();
@@ -174,18 +216,20 @@ public class DebugActivity extends AppCompatActivity {
             mMenuLogItem.setChecked(enabled);
             if (enabled) {
                 createNewLogfile();
-                if (wiFiNaNScanner != null)
-                    wiFiNaNScanner.setLogger(logger);
-                if (wiFiBeaconScanner != null)
-                    wiFiBeaconScanner.setLogger(logger);
+                if (mModel.wiFiNaNScanner != null)
+                    mModel.wiFiNaNScanner.setLogger(mModel.logger);
+                if (mModel.wiFiBeaconScanner != null)
+                    mModel.wiFiBeaconScanner.setLogger(mModel.logger);
             } else {
-                if (logger != null)
-                    logger.close();
-                btScanner.setLogger(null);
-                if (wiFiNaNScanner != null)
-                    wiFiNaNScanner.setLogger(null);
-                if (wiFiBeaconScanner != null)
-                    wiFiBeaconScanner.setLogger(null);
+                if (mModel.logger != null) {
+                    mModel.logger.close();
+                    mModel.logger = null;
+                }
+                mModel.btScanner.setLogger(null);
+                if (mModel.wiFiNaNScanner != null)
+                    mModel.wiFiNaNScanner.setLogger(null);
+                if (mModel.wiFiBeaconScanner != null)
+                    mModel.wiFiBeaconScanner.setLogger(null);
             }
             return true;
         } else if (id == R.id.menu_ridf_log) {
@@ -195,34 +239,32 @@ public class DebugActivity extends AppCompatActivity {
             item.setChecked(enabled);
             // Takes effect on a new log file; restart the current one if logging
             if (getLogEnabled()) {
-                if (logger != null)
-                    logger.close();
+                if (mModel.logger != null)
+                    mModel.logger.close();
+                mModel.logger = null;
                 createNewLogfile();
-                if (wiFiNaNScanner != null)
-                    wiFiNaNScanner.setLogger(logger);
-                if (wiFiBeaconScanner != null)
-                    wiFiBeaconScanner.setLogger(logger);
+                if (mModel.wiFiNaNScanner != null)
+                    mModel.wiFiNaNScanner.setLogger(mModel.logger);
+                if (mModel.wiFiBeaconScanner != null)
+                    mModel.wiFiBeaconScanner.setLogger(mModel.logger);
             }
             return true;
         } else if (id == R.id.log_location) {
             String message;
-            if (getLogEnabled())
-                message = getString(R.string.Logging_to) + loggerFile;
+            if (mModel.logger != null && mModel.logger.isAccepting())
+                message = getString(R.string.Logging_to) + mModel.loggerFile;
             else
                 message = getString(R.string.Logging_not_activated);
             showToast(message);
             return true;
         }
 
-        if (BuildConfig.USE_GOOGLE_MAPS && mMapView != null) {
-            return mMapView.changeMapType(item);
-        }
         return super.onOptionsItemSelected(item);
     }
 
     boolean getLogEnabled() {
         SharedPreferences pref = getSharedPreferences(SHARED_PREF_NAME, 0);
-        return pref.getBoolean(SHARED_PREF_ENABLE_LOG, true);
+        return pref.getBoolean(SHARED_PREF_ENABLE_LOG, false);
     }
 
     boolean getRidfLogEnabled() {
@@ -235,13 +277,13 @@ public class DebugActivity extends AppCompatActivity {
         pref.edit().putBoolean(SHARED_PREF_ENABLE_LOG, enabled).apply();
     }
 
-    private File getLoggerFileDir(String name) {
-        File documentsDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "OpenDroneID");
-        File dir = (documentsDir.exists() || documentsDir.mkdirs()) ? documentsDir : getExternalFilesDir(null);
-
+    private File getLoggerFile() {
+        File dir = getExternalFilesDir(null);
+        if (dir == null)
+            dir = getFilesDir();
         String pattern = "yyyy-MM-dd_HH-mm-ss.SSS";
-        SimpleDateFormat simpleDateFormat = new SimpleDateFormat(pattern, Locale.US);
-        return new File(dir, "log_" + Build.MODEL + "_" + name + "_" + simpleDateFormat.format(new Date()) + ".csv");
+        SimpleDateFormat date = new SimpleDateFormat(pattern, Locale.US);
+        return new File(dir, "log_" + date.format(new Date()) + ".csv");
     }
 
     private void createNewLogfile() {
@@ -254,19 +296,23 @@ public class DebugActivity extends AppCompatActivity {
                 return;
             }
         }
-        loggerFile = getLoggerFileDir(btScanner.getBluetoothAdapter().getName());
+        mModel.loggerFile = getLoggerFile();
 
-        try {
-            logger = new LogWriter(loggerFile, getRidfLogEnabled());
-        } catch (IOException e) {
-            Log.e(TAG, "createNewLogfile: failed", e);
-        }
-        btScanner.setLogger(logger);
+        mModel.logger = new LogWriter(mModel.loggerFile, getRidfLogEnabled());
+        mModel.btScanner.setLogger(mModel.logger);
     }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        historyExportLauncher = registerForActivityResult(
+                new ActivityResultContracts.CreateDocument("text/csv"),
+                uri -> {
+                    if (uri != null)
+                        mModel.monitoring.export(uri, success -> showToast(success
+                                ? "Detection history exported" : "Detection history export failed"));
+                });
 
         bluetoothEnableLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
@@ -302,12 +348,7 @@ public class DebugActivity extends AppCompatActivity {
         setContentView(R.layout.activity_debug);
         mModel = new ViewModelProvider(this).get(AircraftViewModel.class);
 
-        dataManager = new OpenDroneIdDataManager(new OpenDroneIdDataManager.Callback() {
-            @Override
-            public void onNewAircraft(AircraftObject object) {
-                mModel.setAllAircraft(dataManager.getAircraft());
-            }
-        });
+        updateReceiverLayout(getResources().getConfiguration());
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Log.d(TAG, "onCreate: TIRAMISU");
@@ -338,8 +379,11 @@ public class DebugActivity extends AppCompatActivity {
     @SuppressWarnings("deprecation")
     private void finalizeOnCreate() {
         Log.d(TAG, "finalizeOnCreate");
-        btScanner = new BluetoothScanner(this, dataManager);
-        createNewLogfile();
+        if (mModel.btScanner == null) {
+            mModel.btScanner = new BluetoothScanner(getApplicationContext(), mModel.dataManager);
+            if (getLogEnabled())
+                createNewLogfile();
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)) {
@@ -354,7 +398,7 @@ public class DebugActivity extends AppCompatActivity {
             }
         }
 
-        BluetoothAdapter bluetoothAdapter = btScanner.getBluetoothAdapter();
+        BluetoothAdapter bluetoothAdapter = mModel.btScanner.getBluetoothAdapter();
         if (bluetoothAdapter != null) {
             // Is Bluetooth turned on?
             if (!bluetoothAdapter.isEnabled()) {
@@ -378,26 +422,11 @@ public class DebugActivity extends AppCompatActivity {
             return;
         }
 
-        mFusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
-        locationRequest = new LocationRequest.Builder(10 * 1000) // 10 seconds
-                .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-                .setMinUpdateIntervalMillis(5 * 1000) // 5 seconds
-                .build();
-
-        locationCallback = new LocationCallback() {
-            @Override
-            public void onLocationResult(@NonNull LocationResult locationResult) {
-                for (Location location : locationResult.getLocations()) {
-                    if (location != null) {
-                        dataManager.receiverLocation = location;
-                    }
-                }
-            }
-        };
+        locationManager = getSystemService(LocationManager.class);
     }
 
     private void initialize() {
-        mModel.setAllAircraft(dataManager.getAircraft());
+        mModel.setAllAircraft(mModel.dataManager.getAircraft());
 
         final Observer<Set<AircraftObject>> listObserver = airCrafts -> {
             if (airCrafts == null)
@@ -407,30 +436,23 @@ public class DebugActivity extends AppCompatActivity {
 
         mModel.getAllAircraft().observe(this, listObserver);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            wiFiNaNScanner = new WiFiNaNScanner(this, dataManager, logger);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mModel.wiFiNaNScanner == null)
+            mModel.wiFiNaNScanner = new WiFiNaNScanner(getApplicationContext(), mModel.dataManager, mModel.logger);
 
-        wiFiBeaconScanner = new WiFiBeaconScanner(this, dataManager, logger);
+        if (mModel.wiFiBeaconScanner == null)
+            mModel.wiFiBeaconScanner = new WiFiBeaconScanner(getApplicationContext(), mModel.dataManager, mModel.logger);
 
-        addDeviceList();
+        if (getSupportFragmentManager().findFragmentById(R.id.holder) == null)
+            addDeviceList();
 
-        FragmentTransaction ft = getSupportFragmentManager().beginTransaction();
-        if (BuildConfig.USE_GOOGLE_MAPS) {
-            ft.replace(R.id.mapView, new AircraftMapView());
-        } else {
-            ft.replace(R.id.mapView, new AircraftOsMapView());
+        if (getSupportFragmentManager().findFragmentById(R.id.mapView) == null) {
+            getSupportFragmentManager().beginTransaction()
+                    .replace(R.id.mapView, new AircraftOsMapView())
+                    .commitNow();
         }
-        ft.commitNow();
-
-        if (BuildConfig.USE_GOOGLE_MAPS) {
-            findViewById(R.id.attribution).setVisibility(View.GONE);
-            mMapView = (AircraftMapView) getSupportFragmentManager().findFragmentById(R.id.mapView);
-            if (mMapView != null)
-                mMapView.setMapSettings();
-        } else {
-            AircraftOsMapView mOsMapView = (AircraftOsMapView) getSupportFragmentManager().findFragmentById(R.id.mapView);
-            if (mOsMapView != null)
-                mOsMapView.setMapSettings();
+        if (handler != null) {
+            mModel.startReception();
+            applyMonitoringWindow();
         }
     }
 
@@ -446,46 +468,191 @@ public class DebugActivity extends AppCompatActivity {
         // Wake the main Activity thread regularly, to update time counters and other UI elements
         handler = new Handler(Looper.getMainLooper());
         runnableCode = () -> {
-            for (AircraftObject aircraft : dataManager.aircraft.values()) {
+            if (mModel.dataManager.expireAircraft(android.os.SystemClock.elapsedRealtimeNanos()))
+                mModel.setAllAircraft(mModel.dataManager.getAircraft());
+            for (AircraftObject aircraft : mModel.dataManager.aircraft.values()) {
                 aircraft.updateShadowBasicId();
                 aircraft.connection.setValue(aircraft.connection.getValue());
             }
+            refreshMonitoringStatus();
             handler.postDelayed(runnableCode, 1000);
         };
         handler.post(runnableCode);
 
         if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                 ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            if (mFusedLocationClient != null)
-                mFusedLocationClient.requestLocationUpdates(locationRequest, locationCallback, Looper.getMainLooper());
-
-            if (btScanner != null)
-                btScanner.startScan();
+            if (locationManager != null &&
+                    locationManager.getAllProviders().contains(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
+                        5000, 0, receiverLocationListener, Looper.getMainLooper());
+            }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && wiFiNaNScanner != null)
-            wiFiNaNScanner.startScan();
-        if (wiFiBeaconScanner != null)
-            wiFiBeaconScanner.startCountDownTimer();
-
+        mModel.startReception();
+        applyMonitoringWindow();
         super.onResume();
     }
 
     @Override
     protected void onPause() {
         Log.d(TAG, "onPause");
-
-        if (btScanner != null)
-            btScanner.stopScan();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && wiFiNaNScanner != null)
-            wiFiNaNScanner.stopScan();
-        if (wiFiBeaconScanner != null)
-            wiFiBeaconScanner.stopScan();
-
         handler.removeCallbacks(runnableCode);
-        if (mFusedLocationClient != null)
-            mFusedLocationClient.removeLocationUpdates(locationCallback);
+        handler = null;
+        if (locationManager != null)
+            locationManager.removeUpdates(receiverLocationListener);
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (!isChangingConfigurations())
+            mModel.stopReception();
+        applyMonitoringWindow();
+        super.onStop();
+    }
+
+    private void applyMonitoringWindow() {
+        if (mModel.isReceiving())
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        int brightness = mModel.monitoring.preferences.getInt("brightness", 0);
+        WindowManager.LayoutParams attributes = getWindow().getAttributes();
+        attributes.screenBrightness = brightness == 0 ? -1f : brightness / 100f;
+        getWindow().setAttributes(attributes);
+    }
+
+    private LinearLayout monitoringPanel() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+        panel.setPadding(padding, padding / 2, padding, padding / 2);
+        return panel;
+    }
+
+    private void showMonitoringStatus() {
+        LinearLayout panel = monitoringPanel();
+        monitoringStatus = new TextView(this);
+        monitoringStatus.setTextIsSelectable(true);
+        panel.addView(monitoringStatus);
+        refreshMonitoringStatus();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.monitor_label_status)
+                .setView(panel).setPositiveButton(android.R.string.ok, null).create();
+        dialog.setOnDismissListener(ignored -> monitoringStatus = null);
+        dialog.show();
+    }
+
+    private void refreshMonitoringStatus() {
+        if (monitoringStatus == null)
+            return;
+        MonitoringSession monitor = mModel.monitoring;
+        long uptime = monitor.uptimeSeconds();
+        String state = mModel.isReceiving() ? "Monitoring"
+                : monitor.enabled() ? "Waiting for receiver" : "Monitoring stopped";
+        monitoringStatus.setText(String.format(Locale.US,
+                "%s\nActive uptime: %d:%02d:%02d\nUnique aircraft: %d\nLast Remote ID packet: %s\n\n%s%s",
+                state, uptime / 3600, uptime / 60 % 60, uptime % 60, monitor.uniqueCount(),
+                monitor.packetStatus(), mModel.scannerStatus(),
+                monitor.limitStatus() + (monitor.hasStorageError() ? "\nDetection history write failed" : "")));
+    }
+
+    private void showMonitoringSettings() {
+        MonitoringSession monitor = mModel.monitoring;
+        SharedPreferences preferences = monitor.preferences;
+        LinearLayout panel = monitoringPanel();
+        SeekBar brightness = monitoringSlider(panel, 100, preferences.getInt("brightness", 0),
+                value -> value == 0 ? "Brightness: system" : "Brightness: " + value + "%");
+        CheckBox alerts = new CheckBox(this);
+        alerts.setText(R.string.monitor_label_audible_alerts);
+        alerts.setChecked(preferences.getBoolean("alerts", true));
+        panel.addView(alerts);
+        TextView soundLabel = new TextView(this);
+        soundLabel.setText(R.string.monitor_label_alert_sound);
+        panel.addView(soundLabel);
+        Spinner sound = new Spinner(this);
+        ArrayAdapter<String> choices = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item,
+                new String[]{"Bell", "Ding", "Chime", "System notification"});
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sound.setAdapter(choices);
+        sound.setSelection(preferences.getInt("sound", 0));
+        panel.addView(sound);
+        SeekBar volume = monitoringSlider(panel, 100, preferences.getInt("volume", 70),
+                value -> "Alert volume: " + value + "%");
+        Button preview = new Button(this);
+        preview.setText(R.string.monitor_label_preview_sound);
+        preview.setOnClickListener(view -> monitor.play(sound.getSelectedItemPosition(), volume.getProgress()));
+        panel.addView(preview);
+        SeekBar timeout = monitoringSlider(panel, 239, preferences.getInt("timeout", 60) / 15 - 1,
+                value -> "Re-detection after " + (value + 1) * 15 + " s without packets");
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        new AlertDialog.Builder(this).setTitle(R.string.monitor_label_settings).setView(scroll)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    preferences.edit().putInt("brightness", brightness.getProgress())
+                            .putBoolean("alerts", alerts.isChecked())
+                            .putInt("sound", sound.getSelectedItemPosition())
+                            .putInt("volume", volume.getProgress())
+                            .putInt("timeout", (timeout.getProgress() + 1) * 15).apply();
+                    applyMonitoringWindow();
+                }).show();
+    }
+
+    private interface SliderLabel {
+        String apply(int value);
+    }
+
+    private SeekBar monitoringSlider(LinearLayout panel, int max, int progress,
+                                     SliderLabel labelText) {
+        TextView label = new TextView(this);
+        label.setText(labelText.apply(progress));
+        panel.addView(label);
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription(label.getText());
+        slider.setMax(max);
+        slider.setProgress(progress);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                label.setText(labelText.apply(value));
+                slider.setContentDescription(label.getText());
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        panel.addView(slider);
+        return slider;
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateReceiverLayout(newConfig);
+    }
+
+    private void updateReceiverLayout(Configuration configuration) {
+        LinearLayout layout = findViewById(R.id.receiver_layout);
+        boolean landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        layout.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+
+        View map = findViewById(R.id.map_pane);
+        View aircraft = findViewById(R.id.holder);
+        int fill = LinearLayout.LayoutParams.MATCH_PARENT;
+        if (landscape) {
+            map.setLayoutParams(new LinearLayout.LayoutParams(0, fill, 3));
+            aircraft.setLayoutParams(new LinearLayout.LayoutParams(0, fill, 2));
+        } else {
+            map.setLayoutParams(new LinearLayout.LayoutParams(fill, 0, 1));
+            aircraft.setLayoutParams(new LinearLayout.LayoutParams(fill,
+                    getResources().getDimensionPixelSize(R.dimen.aircraft_panel_height)));
+        }
+        Log.d(TAG, "Receiver layout: " + (landscape ? "landscape" : "portrait")
+                + " " + configuration.screenWidthDp + "x" + configuration.screenHeightDp + "dp");
     }
 
     public void requestLocationPermission(int requestCode) {

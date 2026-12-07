@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="monitor_label_start">Start monitoring</string>
+    <string name="monitor_label_stop">Stop monitoring</string>
+    <string name="monitor_label_status">Monitoring status</string>
+    <string name="monitor_label_settings">Monitoring settings</string>
+    <string name="monitor_label_history">Detection history</string>
+    <string name="monitor_label_audible_alerts">Audible detection alerts</string>
+    <string name="monitor_label_alert_sound">Alert sound</string>
+    <string name="monitor_label_preview_sound">Preview sound</string>
+</resources>

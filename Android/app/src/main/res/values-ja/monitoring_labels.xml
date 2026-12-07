@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="monitor_label_start">監視を開始</string>
+    <string name="monitor_label_stop">監視を停止</string>
+    <string name="monitor_label_status">監視状態</string>
+    <string name="monitor_label_settings">監視設定</string>
+    <string name="monitor_label_history">検出履歴</string>
+    <string name="monitor_label_audible_alerts">検出時の音声アラート</string>
+    <string name="monitor_label_alert_sound">アラート音</string>
+    <string name="monitor_label_preview_sound">音を試聴</string>
+</resources>

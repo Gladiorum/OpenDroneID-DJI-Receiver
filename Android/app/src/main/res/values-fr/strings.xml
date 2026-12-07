@@ -1,3 +1,4 @@
+<!-- Modified for the OpenDroneID Receiver customization. Removed unused labels for the former map selector. -->
 <!--
  Copyright (C) 2019 Intel Corporation
 
@@ -32,12 +33,6 @@
     <string name="wifi_beacon_scan_supported">Scan des balises WiFi supporté</string>
     <string name="Logging_to">"Journalisation vers "</string>
     <string name="Logging_not_activated">Journalisation désactivée</string>
-    <string name="Map_Type">Type de carte</string>
-    <string name="Map_Type_Normal">Normal</string>
-    <string name="Map_Type_Satellite">Satellite</string>
-    <string name="Map_Type_Terrain">Terrain</string>
-    <string name="Map_Type_Hybrid">Hybride</string>
-    <string name="Map_Type_None">Aucune</string>
 
     <string name="copyright_osm">©https://www.openstreetmap.org/copyright contributors</string>
 

@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Manage Wi-Fi Aware subscription lifecycle, validate frames, and omit packet data from logcat.
+
 /*
  * Copyright (C) 2020 Intel Corporation
  *
@@ -14,7 +16,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.wifi.aware.AttachCallback;
 import android.net.wifi.aware.DiscoverySessionCallback;
-import android.net.wifi.aware.IdentityChangedListener;
 import android.net.wifi.aware.PeerHandle;
 import android.net.wifi.aware.SubscribeConfig;
 import android.net.wifi.aware.SubscribeDiscoverySession;
@@ -32,7 +33,6 @@ import androidx.core.app.ActivityCompat;
 import org.opendroneid.android.log.LogMessageEntry;
 import org.opendroneid.android.log.LogWriter;
 
-import java.util.Arrays;
 import java.util.List;
 
 public class WiFiNaNScanner {
@@ -42,8 +42,25 @@ public class WiFiNaNScanner {
     private boolean wifiAwareSupported = false;
     private WifiAwareManager wifiAwareManager;
     private WifiAwareSession wifiAwareSession;
+    private boolean scanning;
+    private int generation;
+    private String scanStatus = "Waiting";
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    public String getScanStatus() {
+        return wifiAwareManager == null || !wifiAwareManager.isAvailable()
+                ? "Unavailable" : scanStatus;
+    }
     Context context;
+    private BroadcastReceiver scanReceiver;
     private static final String TAG = WiFiNaNScanner.class.getSimpleName();
+
+    public void unregisterReceiver() {
+        if (scanReceiver != null) {
+            context.unregisterReceiver(scanReceiver);
+            scanReceiver = null;
+        }
+    }
 
     public void setLogger(LogWriter logger) {
         this.logger = logger;
@@ -67,107 +84,135 @@ public class WiFiNaNScanner {
         }
 
         IntentFilter filter = new IntentFilter(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED);
-        BroadcastReceiver myReceiver = new BroadcastReceiver() {
+        scanReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (wifiAwareManager.isAvailable()) {
+                if (wifiAwareManager != null && wifiAwareManager.isAvailable()) {
                     Log.i(TAG, "WiFi Aware became available.");
-                    startScan();
+                    if (scanning)
+                        attach();
                 } else {
-                    Toast.makeText(context, "WiFi Aware was lost. Code to properly handle this must be added.", Toast.LENGTH_LONG).show();
+                    closeSession();
                 }
             }
         };
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(myReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            context.registerReceiver(scanReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            context.registerReceiver(myReceiver, filter);
+            context.registerReceiver(scanReceiver, filter);
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    private final AttachCallback attachCallback = new AttachCallback() {
-        @Override
-        public void onAttached(WifiAwareSession session) {
-            if (!wifiAwareSupported)
-                return;
-
-            wifiAwareSession = session;
-            SubscribeConfig config = new SubscribeConfig.Builder()
-                    .setServiceName("org.opendroneid.remoteid")
-                    .build();
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (ActivityCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
-                    Log.e(TAG, "onAttached: Missing NEARBY_WIFI_DEVICES permission");
+    private AttachCallback attachCallback(int attempt) {
+        return new AttachCallback() {
+            @Override
+            public void onAttached(WifiAwareSession session) {
+                if (!scanning || attempt != generation) {
+                    session.close();
                     return;
                 }
-            }
-            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                Log.e(TAG, "onAttached: Missing ACCESS_FINE_LOCATION permission");
-                return;
-            }
-            wifiAwareSession.subscribe(config, new DiscoverySessionCallback() {
-                @Override
-                public void onSubscribeStarted(@NonNull SubscribeDiscoverySession session) {
-                    Log.i(TAG, "onSubscribeStarted");
+
+                wifiAwareSession = session;
+                SubscribeConfig config = new SubscribeConfig.Builder()
+                        .setServiceName("org.opendroneid.remoteid")
+                        .build();
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (ActivityCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
+                        scanStatus = "Nearby Wi-Fi permission missing";
+                        Log.e(TAG, "onAttached: Missing NEARBY_WIFI_DEVICES permission");
+                        return;
+                    }
                 }
-
-                @Override
-                public void onServiceDiscovered(PeerHandle peerHandle, byte[] serviceSpecificInfo, List<byte[]> matchFilter) {
-                    Log.i(TAG, "onServiceDiscovered: " + serviceSpecificInfo.length + ": " + Arrays.toString(serviceSpecificInfo));
-
-                    String transportType = "NAN";
-                    LogMessageEntry logMessageEntry = new LogMessageEntry();
-                    long timeNano = SystemClock.elapsedRealtimeNanos();
-                    dataManager.receiveDataNaN(serviceSpecificInfo, peerHandle.hashCode(), timeNano, logMessageEntry, transportType);
-
-                    StringBuilder csvLog = logMessageEntry.getMessageLogEntry();
-                    if (logger != null)
-                        logger.logNaN(logMessageEntry.getMsgVersion(), timeNano, peerHandle.hashCode(),
-                                serviceSpecificInfo, transportType, csvLog);
+                if (ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    scanStatus = "Location permission missing";
+                    Log.e(TAG, "onAttached: Missing ACCESS_FINE_LOCATION permission");
+                    return;
                 }
-            }, null);
-        }
+                wifiAwareSession.subscribe(config, new DiscoverySessionCallback() {
+                    @Override
+                    public void onSubscribeStarted(@NonNull SubscribeDiscoverySession session) {
+                        if (!scanning || attempt != generation) {
+                            session.close();
+                            return;
+                        }
+                        scanStatus = "Subscribed";
+                        Log.i(TAG, "onSubscribeStarted");
+                    }
 
-        @Override
-        public void onAttachFailed() {
-            Toast.makeText(context, "wifiAware onAttachFailed. Code to properly handle this must be added.", Toast.LENGTH_LONG).show();
-        }
-    };
+                    @Override
+                    public void onSessionConfigFailed() {
+                        if (attempt == generation)
+                            scanStatus = "Subscription failed";
+                    }
 
-    @RequiresApi(Build.VERSION_CODES.O)
-    private final IdentityChangedListener identityChangedListener = new IdentityChangedListener() {
-        @Override
-        public void onIdentityChanged(byte[] mac) {
-            Byte[] macAddress = new Byte[mac.length];
-            int i = 0;
-            for (byte b: mac)
-                macAddress[i++] = b;
-            Log.i(TAG, "identityChangedListener: onIdentityChanged. MAC: " + Arrays.toString(macAddress));
-        }
-    };
+                    @Override
+                    public void onSessionTerminated() {
+                        if (attempt == generation)
+                            scanStatus = "Subscription ended";
+                    }
+
+                    @Override
+                    public void onServiceDiscovered(PeerHandle peerHandle, byte[] serviceSpecificInfo, List<byte[]> matchFilter) {
+                        if (!scanning || attempt != generation)
+                            return;
+
+                        String transportType = "NAN";
+                        LogMessageEntry logMessageEntry = new LogMessageEntry();
+                        long timeNano = SystemClock.elapsedRealtimeNanos();
+                        if (peerHandle != null && dataManager.receiveDataNaN(serviceSpecificInfo,
+                                peerHandle.hashCode(), timeNano, logMessageEntry, transportType)
+                                && logger != null)
+                            logger.logNaN(logMessageEntry.getMsgVersion(), timeNano, peerHandle.hashCode(),
+                                    serviceSpecificInfo, transportType, logMessageEntry.getMessageLogEntry());
+                    }
+                }, null);
+            }
+
+            @Override
+            public void onAttachFailed() {
+                if (attempt == generation)
+                    scanStatus = "Attach failed";
+            }
+        };
+    }
 
     @RequiresApi(Build.VERSION_CODES.O)
     public void startScan() {
-        if (!wifiAwareSupported)
+        if (!wifiAwareSupported || scanning)
             return;
-        Log.i(TAG, "WiFi NaN attaching");
-        if (wifiAwareManager.isAvailable()) {
-            try {
-                wifiAwareManager.attach(attachCallback, identityChangedListener, null);
-            } catch (SecurityException e) {
-                Log.e(TAG, "startScan: SecurityException", e);
-            }
+        scanning = true;
+        attach();
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private void attach() {
+        if (wifiAwareManager == null || !wifiAwareManager.isAvailable()
+                || wifiAwareSession != null || scanStatus.equals("Attaching"))
+            return;
+        scanStatus = "Attaching";
+        try {
+            wifiAwareManager.attach(attachCallback(++generation), null);
+        } catch (SecurityException error) {
+            scanStatus = "Permission denied";
+            Log.w(TAG, "Could not attach to Wi-Fi Aware", error);
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
     public void stopScan() {
-        if (!wifiAwareSupported)
-            return;
-        Log.i(TAG, "WiFi NaN closing");
-        if (wifiAwareManager.isAvailable() && wifiAwareSession != null)
+        scanning = false;
+        closeSession();
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private void closeSession() {
+        generation++;
+        scanStatus = "Waiting";
+        if (wifiAwareSession != null) {
             wifiAwareSession.close();
+            wifiAwareSession = null;
+        }
     }
 }

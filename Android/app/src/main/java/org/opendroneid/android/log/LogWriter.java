@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Bound optional capture work and coordinate CSV and RIDF stream ownership.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -19,183 +21,171 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public class LogWriter {
     private static final String TAG = "LogWriter";
-    private final BufferedWriter writer;
-    private final ExecutorService exec;
-    private static int session = 0;
-    public static void bumpSession() { session++; }
-    private final BlockingQueue<String> logQueue = new LinkedBlockingQueue<>();
-    private boolean loggingActive = false;
-    private RidfWriter ridf;
+    private static final int QUEUE_CAPACITY = 256;
+    private static final long MAX_CAPTURE_BYTES = 32L * 1024 * 1024;
+    private final ArrayBlockingQueue<Capture> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
+    private final boolean captureRidf;
+    private volatile boolean accepting = true;
+    private static int session;
 
-    public LogWriter(File file) throws IOException {
-        this(file, false);
+    public static void bumpSession() {
+        session++;
     }
 
-    /**
-     * @param ridfCapture also keep the raw frames in a RIDF capture next to the
-     *                    CSV (opt-in from the settings menu, off by default)
-     */
-    public LogWriter(File file, boolean ridfCapture) throws IOException {
-        writer = new BufferedWriter(
-                new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8));
-        exec = Executors.newSingleThreadExecutor();
-
-        // Best effort: the CSV log is the primary artifact and must not fail
-        // because of the capture.
-        if (ridfCapture) {
-            try {
-                String path = file.getPath();
-                if (path.endsWith(".csv"))
-                    path = path.substring(0, path.length() - 4);
-                ridf = new RidfWriter(new File(path + ".ridf"));
-            } catch (IOException e) {
-                Log.e(TAG, "RIDF capture disabled", e);
-                ridf = null;
-            }
-        }
-
-        Log.i(TAG, "starting logging to " + file);
-        exec.submit(() -> {
-            try {
-                loggingActive = true;
-                long lastTime = System.currentTimeMillis();
-
-                // write header
-                writer.write(TextUtils.join(",", LogEntry.HEADER));
-                writer.write("," + OpenDroneIdParser.BasicId.csvHeader());
-                writer.write(OpenDroneIdParser.BasicId.csvHeader());
-                writer.write(OpenDroneIdParser.Location.csvHeader());
-                writer.write(OpenDroneIdParser.SelfID.csvHeader());
-                writer.write(OpenDroneIdParser.SystemMsg.csvHeader());
-                writer.write(OpenDroneIdParser.OperatorID.csvHeader());
-                for (int i = 0; i < Constants.MAX_AUTH_DATA_PAGES; i++)
-                    writer.write(OpenDroneIdParser.Authentication.csvHeader());
-                writer.newLine();
-                while (loggingActive) {
-                    String log;
-                    try {
-                        log = logQueue.take();
-                    } catch (InterruptedException e) {
-                        break;
-                    }
-                    writer.write(log);
-                    writer.newLine();
-                    long time = System.currentTimeMillis();
-                    if (time - lastTime > 1000) {
-                        writer.flush();
-                        if (ridf != null)
-                            ridf.flush();
-                        lastTime = time;
-                    }
-                }
-            } catch (IOException e) {
-                Log.e(TAG, "error writing log", e);
-            } finally {
-                try {
-                    writer.flush();
-                    writer.close();
-                } catch (IOException e) {
-                    Log.e(TAG, "error closing writer", e);
-                }
-            }
-        });
+    public LogWriter(File file, boolean captureRidf) {
+        this.captureRidf = captureRidf;
+        new Thread(() -> writeCapture(file), "remote-id-capture").start();
     }
 
-    public void logBluetooth(int msgVersion, ScanResult result,
-                             String transportType, StringBuilder csvLog) {
-        LogEntry entry = new LogEntry();
-        entry.session = session;
-        entry.timestamp = result.getTimestampNanos();
-        entry.transportType = transportType;
-        entry.macAddress = result.getDevice().getAddress();
-        entry.msgVersion = msgVersion;
-        entry.rssi = result.getRssi();
-        byte[] scanBytes = null;
-        if (result.getScanRecord() != null) {
-            scanBytes = result.getScanRecord().getBytes();
-            entry.data = scanBytes;
-        }
-        entry.csvLog = csvLog;
-        logQueue.add(entry.toString());
-        if (ridf != null) {
-            int transport = "BT5".equals(transportType)
-                    ? RidfWriter.TRANSPORT_BT5 : RidfWriter.TRANSPORT_BT4;
-            // ODID payload starts at offset 6, as parsed by the data manager
-            logRidf(transport, result.getTimestampNanos(), result.getRssi(),
-                    RidfWriter.parseMac(result.getDevice().getAddress()),
-                    RidfWriter.odidPayload(scanBytes, 6));
-        }
-    }
-
-    public void logNaN(int msgVersion, Long timeNano, int peerHash, byte[] serviceSpecificInfo,
-                       String transportType, StringBuilder csvLog) {
-        LogEntry entry = new LogEntry();
-        entry.session = session;
-        entry.timestamp = timeNano;
-        entry.transportType = transportType;
-        entry.macAddress = "" + peerHash;
-        entry.msgVersion = msgVersion;
-        entry.rssi = 0;
-        if (serviceSpecificInfo != null)
-            entry.data = serviceSpecificInfo;
-        entry.csvLog = csvLog;
-        logQueue.add(entry.toString());
-        // NAN discovery exposes neither the peer MAC nor RSSI to apps;
-        // ODID payload starts at offset 1, as parsed by the data manager
-        if (ridf != null)
-            logRidf(RidfWriter.TRANSPORT_WIFI_NAN, timeNano, null, null,
-                    RidfWriter.odidPayload(serviceSpecificInfo, 1));
-    }
-
-    public void logBeacon(int msgVersion, Long timeNano, android.net.wifi.ScanResult scanResult,
-                          byte[] data, String transportType, StringBuilder csvLog) {
-        LogEntry entry = new LogEntry();
-        entry.session = session;
-        entry.timestamp = timeNano;
-        entry.transportType = transportType;
-        entry.macAddress = scanResult.BSSID;
-        entry.msgVersion = msgVersion;
-        entry.rssi = scanResult.level;
-        if (data != null)
-            entry.data = data;
-        entry.csvLog = csvLog;
-        logQueue.add(entry.toString());
-        if (ridf != null)
-            logRidf(RidfWriter.TRANSPORT_WIFI_BEACON, timeNano, scanResult.level,
-                    RidfWriter.parseMac(scanResult.BSSID),
-                    RidfWriter.odidPayload(data, 1));
-    }
-
-    private void logRidf(int transport, long timeNano, Integer rssi,
-                         byte[] address, byte[] payload) {
-        try {
-            ridf.log(transport, timeNano, rssi, address, payload);
-        } catch (IOException e) {
-            Log.e(TAG, "RIDF capture failed, disabling", e);
-            ridf = null;
-        }
+    public boolean isAccepting() {
+        return accepting;
     }
 
     public void close() {
-        if (ridf != null) {
-            ridf.close();
-            ridf = null;
+        // The worker drains the bounded queue, then closes both streams.
+        accepting = false;
+    }
+
+    private void writeCapture(File file) {
+        RidfWriter ridf = null;
+        try (BufferedWriter writer = new BufferedWriter(
+                new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8))) {
+            if (captureRidf)
+                ridf = openRidf(file);
+            writeHeader(writer);
+            long bytes = 0;
+            long lastFlush = android.os.SystemClock.elapsedRealtime();
+            while (accepting || !queue.isEmpty()) {
+                Capture capture = queue.poll(250, TimeUnit.MILLISECONDS);
+                if (capture != null) {
+                    String line = capture.entry.toString();
+                    long csvBytes = line.getBytes(StandardCharsets.UTF_8).length + 1L;
+                    int ridfBytes = ridf == null || capture.payload == null ? 0 : 36 + capture.payload.length;
+                    if (bytes + csvBytes + ridfBytes > MAX_CAPTURE_BYTES) {
+                        Log.w(TAG, "Packet capture size limit reached");
+                        break;
+                    }
+                    writer.write(line);
+                    writer.write('\n');
+                    bytes += csvBytes + ridfBytes;
+                    if (ridfBytes != 0) {
+                        try {
+                            ridf.log(capture.transport, capture.entry.timestamp, capture.rssi,
+                                    capture.address, capture.payload);
+                        } catch (IOException error) {
+                            Log.e(TAG, "RIDF capture disabled after write failure", error);
+                            ridf.close();
+                            ridf = null;
+                        }
+                    }
+                }
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastFlush >= 1000) {
+                    writer.flush();
+                    if (ridf != null) {
+                        try {
+                            ridf.flush();
+                        } catch (IOException error) {
+                            Log.e(TAG, "RIDF capture disabled after flush failure", error);
+                            ridf.close();
+                            ridf = null;
+                        }
+                    }
+                    lastFlush = now;
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException error) {
+            Log.e(TAG, "Packet capture stopped after file error", error);
+        } finally {
+            accepting = false;
+            queue.clear();
+            if (ridf != null)
+                ridf.close();
         }
-        loggingActive = false;
-        exec.shutdownNow();
+    }
+
+    private RidfWriter openRidf(File file) {
+        String path = file.getPath();
+        if (path.endsWith(".csv"))
+            path = path.substring(0, path.length() - 4);
         try {
-            writer.flush();
-            writer.close();
-        } catch (IOException e) {
-            Log.e(TAG, "close failed", e);
+            return new RidfWriter(new File(path + ".ridf"));
+        } catch (IOException error) {
+            Log.e(TAG, "Optional RIDF capture could not be opened", error);
+            return null;
+        }
+    }
+
+    private void writeHeader(BufferedWriter writer) throws IOException {
+        writer.write(TextUtils.join(",", LogEntry.HEADER));
+        writer.write("," + OpenDroneIdParser.BasicId.csvHeader());
+        writer.write(OpenDroneIdParser.BasicId.csvHeader());
+        writer.write(OpenDroneIdParser.Location.csvHeader());
+        writer.write(OpenDroneIdParser.SelfID.csvHeader());
+        writer.write(OpenDroneIdParser.SystemMsg.csvHeader());
+        writer.write(OpenDroneIdParser.OperatorID.csvHeader());
+        for (int i = 0; i < Constants.MAX_AUTH_DATA_PAGES; i++)
+            writer.write(OpenDroneIdParser.Authentication.csvHeader());
+        writer.newLine();
+    }
+
+    public void logBluetooth(int msgVersion, ScanResult result, String transportType,
+                             StringBuilder csvLog, byte[] serviceData) {
+        int transport = "BT5".equals(transportType) ? RidfWriter.TRANSPORT_BT5 : RidfWriter.TRANSPORT_BT4;
+        byte[] raw = result.getScanRecord() == null ? null : result.getScanRecord().getBytes();
+        record(msgVersion, result.getTimestampNanos(), result.getDevice().getAddress(),
+                result.getRssi(), raw, transportType, csvLog, transport, serviceData, 2);
+    }
+
+    public void logNaN(int msgVersion, long timeNano, int peerHash, byte[] data,
+                       String transportType, StringBuilder csvLog) {
+        record(msgVersion, timeNano, "NaN ID: " + peerHash, null, data, transportType,
+                csvLog, RidfWriter.TRANSPORT_WIFI_NAN, data, 1);
+    }
+
+    public void logBeacon(int msgVersion, long timeNano, android.net.wifi.ScanResult scanResult,
+                          byte[] data, String transportType, StringBuilder csvLog) {
+        record(msgVersion, timeNano, scanResult.BSSID, scanResult.level, data, transportType,
+                csvLog, RidfWriter.TRANSPORT_WIFI_BEACON, data, 1);
+    }
+
+    private void record(int version, long timestamp, String address, Integer rssi, byte[] raw,
+                        String transportName, StringBuilder csv, int transport, byte[] frame, int offset) {
+        if (!accepting || raw == null || raw.length > 2048 || csv == null || queue.remainingCapacity() == 0)
+            return;
+        LogEntry entry = new LogEntry();
+        entry.session = session;
+        entry.timestamp = timestamp;
+        entry.transportType = transportName;
+        entry.macAddress = address;
+        entry.msgVersion = version;
+        entry.rssi = rssi == null ? 0 : rssi;
+        entry.data = raw;
+        entry.csvLog = csv;
+        byte[] payload = captureRidf ? RidfWriter.odidPayload(frame, offset) : null;
+        queue.offer(new Capture(entry, transport, rssi, payload == null ? null : RidfWriter.parseMac(address), payload));
+    }
+
+    private static final class Capture {
+        final LogEntry entry;
+        final int transport;
+        final Integer rssi;
+        final byte[] address;
+        final byte[] payload;
+
+        Capture(LogEntry entry, int transport, Integer rssi, byte[] address, byte[] payload) {
+            this.entry = entry;
+            this.transport = transport;
+            this.rssi = rssi;
+            this.address = address;
+            this.payload = payload;
         }
     }
 }
-

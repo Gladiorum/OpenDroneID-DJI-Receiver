@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Expose the received timestamp for stale beacon filtering.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -21,7 +23,7 @@ public class MessageData {
     public String getMsgCounterAsString() { return String.format(Locale.US ,"%3d", this.msgCounter); }
 
     public void setTimestamp(long timestamp) { this.timestamp = timestamp; }
-    long getTimestamp() { return timestamp; }
+    public long getTimestamp() { return timestamp; }
     public String getTimestampAsString() {
         long msSinceEvent = (SystemClock.elapsedRealtimeNanos() - getTimestamp()) / 1000000L;
         long actualTime = System.currentTimeMillis() - msSinceEvent;

@@ -1,5 +1,7 @@
 # OpenDroneID Android 受信アプリケーション
 
+**変更通知** OpenDroneID Receiver のカスタマイズに伴い、OpenStreetMap 版のビルド手順を更新しました。
+
 このプロジェクトは、OpenDroneID Bluetooth、WiFi NAN (Neighbor Aware Network)、WiFi BeaconシグナルのAndroidスマートフォン向け受信アプリケーション実装例のソースコードを提供します。
 このアプリケーションは、リモートID規格となる【ASTM F3411】Bluetooth、WiFi NAN、WiFi Beaconパーツと、DirectリモートID規格【ASD-STAN】prEN 4709-002 に準拠しています。
 
@@ -12,7 +14,7 @@ OpenStreetMap版アプリは[Google Play](https://play.google.com/store/apps/det
 OpenDroneIDシグナル仕様に合致するものがあれば、そのリモートID送信機を一覧へ追加し、マップ上にドローンの位置を表示、OpenDroneIDデータの詳細内容を表示させることができます。
 
 
-![](images/Screenshot.jpg)
+[上流版のスクリーンショット](https://github.com/opendroneid/receiver-android/blob/a2d8e03561fdf94330fed81ebe95366c4388107d/images/Screenshot.jpg)
 
 地図上の赤マーカーは、ドローンの位置を示します。青マーカーは操縦者もしくは離陸地点の位置を示します。
 (そのデータフィールドを受信している場合) またドローンが飛行した場所を示す赤い線がマップ上に表示されます。
@@ -24,30 +26,10 @@ OpenDroneIDシグナル仕様に合致するものがあれば、そのリモー
 
 ## ビルド方法
 
-アプリケーションをビルドするには、Android Studioを使用します。プロジェクトをインポートして (File -> New -> Import Project)、【Android】フォルダを指定します。
-次に、Build -> Make Projectを実行します。  
-
-デフォルトでは、アプリ利用地図はOpen Street Mapを使用するように設定されています。
-この場合、地図のライセンスキーは必要ありません。この地図サービスは [© OpenStreetMap](https://www.openstreetmap.org/copyright) に帰属します。  
-この設定を変更し、代わりにGoogle Mapsを使用することも可能です。以下のコードを変更する必要があります。
-
-* `gradle.properties` ファイルの `org.gradle.project.map=google_map` 行のコメントアウトを外す
-* `activity_debug.xml` ファイルのClass参照を `AircraftMapView` に変更する
-* `main_menu.xml` ファイルのMap Typeを定義するセクションのコメントアウトを外す
-* `AircraftMapView.java` ファイルの `changeMapType()` 関数内コードのコメントアウトを外す
-* `DebugActivity.java` ファイルの `onCreateOptionsMenu()` 関数内コードのコメントアウトを外す
-
-このバリエーションに関しては、理想とは程遠いものです。
-もしAndroidのコーディングスキルが高い方が、2つの異なる地図システムを簡単に変更できるようにコード修正できる様でであれば、ぜひ改善をお願い致します。
-
-完全な機能を実現するため、ソースコードをビルドする前に、Google Maps APIキーを取得する必要があります。APIキーがない場合は、アプリケーション起動、送信された信号を取得、リストと詳細情報がビュー表示されますが、
-地図上に表示されるビューは動作しませんのでご注意ください。ソースコードでは意図的にGoogle Maps APIキーは同梱提供されておりません。
-こちらで説明しました独自のAPIキーを生成してご利用ください:  
-https://developers.google.com/maps/documentation/android-sdk/get-api-key
-
-自身で生成したAPIキーを挿入する必要があります:
-`Android/app/src/main/res/values/google_maps_api.xml`
-
+この構成では、Google Play 開発者サービスや地図 API キーを必要としない
+OpenStreetMap 版をビルドできます。JDK 17、Android SDK Platform 34、
+Android Build Tools 34.0.0 が必要です。コマンドと署名については
+[英語版のビルド手順](README.md#how-to-build)を参照してください。
 
 ## 送信デバイス
 

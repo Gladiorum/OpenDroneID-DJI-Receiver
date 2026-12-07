@@ -1,4 +1,49 @@
+# Modified for the OpenDroneID Receiver customization. Exclude private configuration and device artifacts.
+
 Android/.idea
 Android/keystore.properties
 .DS_Store
 Android/.artifacts/
+
+# Local Android, IDE, and publication workspace files
+.gradle/
+**/build/
+**/local.properties
+**/.idea/
+**/.artifacts/
+Air2SDiagnostic/
+
+# Signing and environment credentials
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+**/keystore.properties
+**/key.properties
+**/signing.properties
+**/credentials.json
+**/google-services.json
+
+# Build output, backups, and captured device data
+*.apk
+*.aab
+*.idsig
+*.log
+*.csv
+*.ridf
+*.pcap
+*.pcapng
+*.sqlite*
+*.db
+*.db-*
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.bak
+captures/
+rollback*/

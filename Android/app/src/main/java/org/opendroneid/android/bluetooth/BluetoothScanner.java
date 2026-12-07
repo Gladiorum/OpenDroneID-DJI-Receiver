@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Read the Remote ID service payload, report scan availability, and omit packet data from logcat.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -23,13 +25,11 @@ import android.util.Log;
 
 import androidx.core.app.ActivityCompat;
 
-import org.opendroneid.android.log.LogEntry;
 import org.opendroneid.android.log.LogMessageEntry;
 import org.opendroneid.android.log.LogWriter;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 
 public class BluetoothScanner {
@@ -55,10 +55,6 @@ public class BluetoothScanner {
         this.logger = logger;
     }
 
-    private static String dumpBytes(byte[] bytes) {
-        return LogEntry.toHexString(bytes, bytes.length);
-    }
-
     public BluetoothAdapter getBluetoothAdapter() {
         return bluetoothAdapter;
     }
@@ -67,16 +63,15 @@ public class BluetoothScanner {
 
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
+            if (result == null || result.getDevice() == null)
+                return;
             ScanRecord scanRecord = result.getScanRecord();
             if (scanRecord == null)
                 return;
-            byte[] bytes = scanRecord.getBytes();
-
-            String addr = result.getDevice().getAddress().substring(0, 8);
-            int advertiseFlags = scanRecord.getAdvertiseFlags();
-            int rssi = result.getRssi();
-            String string = String.format(Locale.US, "scan: addr=%s flags=0x%02X rssi=% d, len=%d",
-                    addr, advertiseFlags, rssi, bytes != null ? bytes.length : -1);
+            byte[] serviceData = scanRecord.getServiceData(SERVICE_DATA_UUID);
+            if (serviceData == null || serviceData.length < 2
+                    || serviceData[0] != OPEN_DRONE_ID_AD_CODE[0])
+                return;
 
             String transportType;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bluetoothAdapter.isLeCodedPhySupported() &&
@@ -87,25 +82,15 @@ public class BluetoothScanner {
             }
 
             LogMessageEntry logMessageEntry = new LogMessageEntry();
-            dataManager.receiveDataBluetooth(bytes, result, logMessageEntry, transportType);
-
-            StringBuilder csvLog = logMessageEntry.getMessageLogEntry();
-            if (logger != null)
-                logger.logBluetooth(logMessageEntry.getMsgVersion(), result, transportType, csvLog);
-
-            Log.w(TAG, "onScanResult: " + string);
-            if (bytes != null) {
-                Log.w(TAG, "-- bytes: " + dumpBytes(bytes));
-            }
-        }
-
-        @Override
-        public void onBatchScanResults(List<ScanResult> results) {
-            Log.d(TAG, "onBatchScanResults: " + results);
+            if (dataManager.receiveDataBluetooth(serviceData, result, logMessageEntry, transportType)
+                    && logger != null)
+                logger.logBluetooth(logMessageEntry.getMsgVersion(), result, transportType,
+                        logMessageEntry.getMessageLogEntry(), serviceData);
         }
 
         @Override
         public void onScanFailed(int errorCode) {
+            scanStatus = "Failed (" + errorCode + ")";
             Log.e(TAG, "onScanFailed: errorCode is " + errorCode);
         }
     };
@@ -118,18 +103,30 @@ public class BluetoothScanner {
      * The AD Application Code is set to 0x0D = Open Drone ID.
      */
     private static final UUID SERVICE_UUID = UUID.fromString("0000fffa-0000-1000-8000-00805f9b34fb");
-    private static final ParcelUuid SERVICE_pUUID = new ParcelUuid(SERVICE_UUID);
+    private static final ParcelUuid SERVICE_DATA_UUID = new ParcelUuid(SERVICE_UUID);
     private static final byte[] OPEN_DRONE_ID_AD_CODE = new byte[]{(byte) 0x0D};
+
+    private String scanStatus = "Stopped";
+
+    public String getScanStatus() {
+        return bluetoothAdapter == null || !bluetoothAdapter.isEnabled()
+                ? "Unavailable" : scanStatus;
+    }
 
     public void startScan() {
         if (bluetoothAdapter == null)
             return;
 
         Log.d(TAG, ">>>> startScan");
-        bluetoothLeScanner = bluetoothAdapter.getBluetoothLeScanner();
+        try {
+            bluetoothLeScanner = bluetoothAdapter.getBluetoothLeScanner();
+        } catch (SecurityException error) {
+            scanStatus = "Permission missing";
+            return;
+        }
 
         ScanFilter.Builder builder = new ScanFilter.Builder();
-        builder.setServiceData(SERVICE_pUUID, OPEN_DRONE_ID_AD_CODE);
+        builder.setServiceData(SERVICE_DATA_UUID, OPEN_DRONE_ID_AD_CODE);
         List<ScanFilter> scanFilters = new ArrayList<>();
         scanFilters.add(builder.build());
 
@@ -152,18 +149,26 @@ public class BluetoothScanner {
         if (bluetoothLeScanner != null && bluetoothAdapter.isEnabled()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                    scanStatus = "Permission missing";
                     Log.e(TAG, "startScan: Did not get BLUETOOTH_SCAN permission");
                     return;
                 }
             }
             Log.d(TAG, "startScan: Calling bluetoothLeScanner.startScan");
-            bluetoothLeScanner.startScan(scanFilters, scanSettings, scanCallback);
+            scanStatus = "Scan requested";
+            try {
+                bluetoothLeScanner.startScan(scanFilters, scanSettings, scanCallback);
+            } catch (IllegalStateException | SecurityException error) {
+                scanStatus = "Start failed";
+                Log.w(TAG, "Could not start Bluetooth scan", error);
+            }
         } else {
             Log.e(TAG, "startScan: Bluetooth not available");
         }
     }
 
     public void stopScan() {
+        scanStatus = "Stopped";
         if (bluetoothLeScanner != null && bluetoothAdapter.isEnabled()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
@@ -171,7 +176,11 @@ public class BluetoothScanner {
                     return;
                 }
             }
-            bluetoothLeScanner.stopScan(scanCallback);
+            try {
+                bluetoothLeScanner.stopScan(scanCallback);
+            } catch (IllegalStateException | SecurityException error) {
+                Log.w(TAG, "Bluetooth scan already unavailable", error);
+            }
         } else {
             Log.d(TAG, "stopScan: Bluetooth not available");
         }

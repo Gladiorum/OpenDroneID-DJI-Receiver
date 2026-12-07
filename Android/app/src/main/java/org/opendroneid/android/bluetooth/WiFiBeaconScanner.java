@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Validate beacon data and manage scan timing, health, and activity state.
+
 /*
  * Copyright (C) 2021 Skydio Inc
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -34,26 +36,29 @@ import androidx.core.app.ActivityCompat;
 
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
+import org.opendroneid.android.Constants;
 import org.opendroneid.android.log.LogMessageEntry;
 import org.opendroneid.android.log.LogWriter;
 
 public class WiFiBeaconScanner {
-    private static final int CIDLen = 3;
-    private static final int DriStartByteOffset = 4;
     private static final int ScanTimerInterval = 2;
+    private static final long MIN_RESULTS_INTERVAL_MILLIS = 400;
     private static final int[] DRI_CID = {0xFA, 0x0B, 0xBC};
-    private static final int VendorTypeLen = 1;
     private static final int VendorTypeValue = 0x0D;
     private boolean wiFiScanEnabled = true;
     private final OpenDroneIdDataManager dataManager;
     private LogWriter logger;
     private WifiManager wifiManager;
     Context context;
+    private BroadcastReceiver scanReceiver;
+    private boolean scanning;
+    private long startedAtMicros;
+    private long lastResultsAt;
+    private String scanStatus = "Waiting";
     int scanSuccess;
     int scanFailed;
     final String startTime;
@@ -61,6 +66,13 @@ public class WiFiBeaconScanner {
     boolean beaconScanDebugEnable;
 
     private static final String TAG = WiFiBeaconScanner.class.getSimpleName();
+
+    public void unregisterReceiver() {
+        if (scanReceiver != null) {
+            context.unregisterReceiver(scanReceiver);
+            scanReceiver = null;
+        }
+    }
 
     public void setLogger(LogWriter logger) {
         this.logger = logger;
@@ -83,13 +95,17 @@ public class WiFiBeaconScanner {
         beaconScanDebugEnable = false;
 
         wifiManager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wifiManager == null) {
+            wiFiScanEnabled = false;
+            return;
+        }
         if (!wifiManager.isWifiEnabled()) {
             Log.d(TAG, "Turning on Wi-Fi");
             wifiManager.setWifiEnabled(true);
         }
         IntentFilter filter = new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
 
-        BroadcastReceiver myReceiver = new BroadcastReceiver() {
+        scanReceiver = new BroadcastReceiver() {
             @RequiresApi(api = Build.VERSION_CODES.M)
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -98,39 +114,38 @@ public class WiFiBeaconScanner {
         };
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(myReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            context.registerReceiver(scanReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            context.registerReceiver(myReceiver, filter);
+            context.registerReceiver(scanReceiver, filter);
         }
     }
 
     void processRemoteIdVendorIE(ScanResult scanResult, ByteBuffer buf) {
-        if (buf.remaining() < 30)
+        if (buf == null || buf.remaining() < 5 + Constants.MAX_MESSAGE_SIZE)
             return;
-        byte[] dri_CID = new byte[CIDLen];
-        byte[] arr = new byte[buf.remaining()];
-        buf.get(dri_CID, 0, CIDLen);
-        byte[] vendorType = new byte[VendorTypeLen];
-        buf.get(vendorType);
-        if ((dri_CID[0] & 0xFF) == DRI_CID[0] && (dri_CID[1] & 0xFF) == DRI_CID[1] &&
-                (dri_CID[2] & 0xFF) == DRI_CID[2] && vendorType[0] == VendorTypeValue) {
-            buf.position(DriStartByteOffset);
-            buf.get(arr, 0, buf.remaining());
-            LogMessageEntry logMessageEntry = new LogMessageEntry();
-            long timeNano = SystemClock.elapsedRealtimeNanos();
-            String transportType = "Beacon";
-            dataManager.receiveDataWiFiBeacon(arr, scanResult.BSSID, scanResult.BSSID.hashCode(),
-                    scanResult.level, timeNano, logMessageEntry, transportType);
-
-            Log.i(TAG, "Beacon: " + scanResult.BSSID + ": " + Arrays.toString(arr));
-            StringBuilder csvLog = logMessageEntry.getMessageLogEntry();
-            if (logger != null)
-                logger.logBeacon(logMessageEntry.getMsgVersion(), timeNano, scanResult, arr, transportType, csvLog);
+        ByteBuffer data = buf.slice();
+        for (int expected : DRI_CID) {
+            if ((data.get() & 0xff) != expected)
+                return;
         }
+        if ((data.get() & 0xff) != VendorTypeValue)
+            return;
+
+        byte[] payload = new byte[data.remaining()];
+        data.get(payload);
+        LogMessageEntry entry = new LogMessageEntry();
+        long timeNano = scanResult.timestamp * 1000;
+        String transport = "Beacon";
+        if (dataManager.receiveDataWiFiBeacon(payload, scanResult.BSSID, scanResult.level, timeNano,
+                entry, transport) && logger != null)
+            logger.logBeacon(entry.getMsgVersion(), timeNano, scanResult, payload, transport,
+                    entry.getMessageLogEntry());
     }
 
     @RequiresApi(api = Build.VERSION_CODES.M)
     void handleScanResults(Intent intent) {
+        if (!scanning)
+            return;
         if (wifiManager == null) {
             Toast.makeText(context, "WiFi beacon scanner attach failed.", Toast.LENGTH_LONG).show();
             return;
@@ -139,14 +154,28 @@ public class WiFiBeaconScanner {
         String action = intent.getAction();
         if (freshScanResult && WifiManager.SCAN_RESULTS_AVAILABLE_ACTION.equals(action)) {
             if (ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                scanStatus = "Location permission missing";
                 Log.e(TAG, "handleScanResults: Missing location permission");
                 return;
             }
-            List<ScanResult> wifiList = wifiManager.getScanResults();
+            long now = SystemClock.elapsedRealtime();
+            if (lastResultsAt != 0 && now - lastResultsAt < MIN_RESULTS_INTERVAL_MILLIS)
+                return;
+            List<ScanResult> wifiList;
+            try {
+                wifiList = wifiManager.getScanResults();
+            } catch (SecurityException error) {
+                scanStatus = "Permission denied";
+                return;
+            }
+            lastResultsAt = now;
             for (ScanResult scanResult : wifiList) {
+                if (scanResult == null || scanResult.timestamp < startedAtMicros)
+                    continue;
                 try {
                     handleResult(scanResult);
-                } catch (NoSuchFieldException | IllegalAccessException e) {
+                } catch (NoSuchFieldException | IllegalAccessException | SecurityException e) {
+                    scanStatus = "Beacon fields unavailable";
                     Log.e(TAG, "handleScanResults: reflection failed", e);
                 }
             }
@@ -190,10 +219,18 @@ public class WiFiBeaconScanner {
 
     @SuppressWarnings("deprecation")
     public void startScan() {
-        if (!wiFiScanEnabled) {
+        if (!scanning || wifiManager == null || !wifiManager.isWifiEnabled())
+            return;
+        boolean ret;
+        try {
+            ret = wifiManager.startScan();
+        } catch (SecurityException error) {
+            scanStatus = "Permission denied";
+            Log.w(TAG, "Could not request Wi-Fi scan", error);
             return;
         }
-        boolean ret = wifiManager.startScan();
+        if (!scanStatus.equals("Beacon fields unavailable"))
+            scanStatus = ret ? "Scan requested" : "Scan rejected or throttled";
         if (ret) {
             scanSuccess++;
         } else {
@@ -204,6 +241,7 @@ public class WiFiBeaconScanner {
     }
 
     public void stopScan() {
+        scanning = false;
         if (!wiFiScanEnabled) {
             return;
         }
@@ -219,7 +257,22 @@ public class WiFiBeaconScanner {
     // If phone is debug mode and scan throttling is off, scan is triggered from onReceive() callback.
     // But if scan throttling is turned on on the phone (default setting on the phone), then scan throttling kick in.
     // In case of throttling, startScan() fails. We need timer thread to periodically kick off scanning.
+    public String getScanStatus() {
+        if (wifiManager == null || !wiFiScanEnabled)
+            return "Unavailable";
+        if (!wifiManager.isWifiEnabled())
+            return "Wi-Fi disabled";
+        return scanStatus + (lastResultsAt == 0 ? ""
+                : " · results " + (SystemClock.elapsedRealtime() - lastResultsAt) / 1000 + " s ago");
+    }
+
     public void startCountDownTimer() {
+        if (!wiFiScanEnabled || scanning)
+            return;
+        scanning = true;
+        startedAtMicros = SystemClock.elapsedRealtimeNanos() / 1000;
+        scanStatus = "Waiting";
+        lastResultsAt = 0;
         countDownTimer = new CountDownTimer(Long.MAX_VALUE, ScanTimerInterval * 1000) {
             // This is called after every ScanTimerInterval sec.
             public void onTick(long millisUntilFinished) {

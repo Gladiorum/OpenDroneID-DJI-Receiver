@@ -1,3 +1,4 @@
+<!-- Modified for the OpenDroneID Receiver customization. Removed unused labels for the former map selector. -->
 <!--
  Copyright (C) 2019 Intel Corporation
 
@@ -33,12 +34,6 @@
     <string name="wifi_beacon_scan_supported">WiFi Beacon スキャン対応</string>
     <string name="Logging_to">ここへロギング</string>
     <string name="Logging_not_activated">ログが有効ではありません</string>
-    <string name="Map_Type">地図タイプ</string>
-    <string name="Map_Type_Normal">標準地図</string>
-    <string name="Map_Type_Satellite">航空写真</string>
-    <string name="Map_Type_Terrain">地形情報</string>
-    <string name="Map_Type_Hybrid">ハイブリット</string>
-    <string name="Map_Type_None">変更なし</string>
 
     <string name="copyright_osm">©https://www.openstreetmap.org/copyright contributors</string>
 

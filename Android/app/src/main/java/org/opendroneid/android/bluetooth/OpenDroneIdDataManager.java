@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Validate complete received messages, bound active tracks, and notify monitoring after decoding.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -7,6 +9,7 @@
 package org.opendroneid.android.bluetooth;
 
 import android.bluetooth.le.ScanResult;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.opendroneid.android.Constants;
@@ -20,20 +23,36 @@ import org.opendroneid.android.data.SystemData;
 import org.opendroneid.android.data.OperatorIdData;
 import org.opendroneid.android.log.LogMessageEntry;
 
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class OpenDroneIdDataManager {
     public final ConcurrentHashMap<Long, AircraftObject> aircraft = new ConcurrentHashMap<>();
 
+    private static final int MAX_TRACKS = 256;
+    private static final long TRACK_TIMEOUT_NANOS = 300_000_000_000L;
+    private static final long WIFI_NAMESPACE = 1L << 48;
+    private static final long NAN_NAMESPACE = 2L << 48;
+
     private static final String TAG = "OpenDroneIdDataManager";
 
     public android.location.Location receiverLocation;
+    private boolean receiving;
+    private long startedAtNanos;
+
+    public void setReceiving(boolean receiving) {
+        this.receiving = receiving;
+        if (receiving)
+            startedAtNanos = SystemClock.elapsedRealtimeNanos();
+    }
 
     private final Callback callback;
 
     public static class Callback {
         public void onNewAircraft(AircraftObject object) {}
+        public void onPacket(AircraftObject object, long timeNanos) {}
     }
 
     public OpenDroneIdDataManager(Callback callback) {
@@ -44,45 +63,89 @@ public class OpenDroneIdDataManager {
         return aircraft;
     }
 
-    void receiveDataBluetooth(byte[] data, ScanResult result, LogMessageEntry logMessageEntry,
-                              String transportType) {
-        String macAddress = result.getDevice().getAddress();
-        String macAddressCleaned = macAddress.replace(":", "");
-        long macAddressLong = Long.parseLong(macAddressCleaned,16);
-
-        OpenDroneIdParser.Message<?> message =
-                OpenDroneIdParser.parseData(data, 6, result.getTimestampNanos(), logMessageEntry, receiverLocation);
-        if (message == null)
-            return;
-        receiveData(result.getTimestampNanos(), macAddress, macAddressLong, result.getRssi(),
-                    message, logMessageEntry, transportType);
+    boolean receiveDataBluetooth(byte[] serviceData, ScanResult result, LogMessageEntry logMessageEntry,
+                                 String transportType) {
+        String address = result.getDevice().getAddress();
+        long key = parseAddress(address);
+        return key >= 0 && receiveFrame(serviceData, 2, result.getTimestampNanos(), address, key,
+                result.getRssi(), logMessageEntry, transportType);
     }
 
-    void receiveDataNaN(byte[] data, int peerHash, long timeNano, LogMessageEntry logMessageEntry,
-                        String transportType) {
-        OpenDroneIdParser.Message<?> message =
-                OpenDroneIdParser.parseData(data, 1, timeNano, logMessageEntry, receiverLocation);
-        if (message == null)
-            return;
-        receiveData(timeNano, "NaN ID: " + peerHash, peerHash, 0, message, logMessageEntry, transportType);
+    boolean receiveDataNaN(byte[] data, int peerHash, long timeNano, LogMessageEntry logMessageEntry,
+                           String transportType) {
+        long key = NAN_NAMESPACE | (peerHash & 0xffffffffL);
+        return receiveFrame(data, 1, timeNano, "NaN ID: " + peerHash, key, 0, logMessageEntry, transportType);
     }
 
-    void receiveDataWiFiBeacon(byte[] data, String mac, long macLong, int rssi, long timeNano,
-                               LogMessageEntry logMessageEntry, String transportType) {
+    boolean receiveDataWiFiBeacon(byte[] data, String address, int rssi, long timeNano,
+                                  LogMessageEntry logMessageEntry, String transportType) {
+        long mac = parseAddress(address);
+        return mac >= 0 && receiveFrame(data, 1, timeNano, address, WIFI_NAMESPACE | mac,
+                rssi, logMessageEntry, transportType);
+    }
+
+    private boolean receiveFrame(byte[] data, int offset, long timeNano, String address, long key,
+                                 int rssi, LogMessageEntry entry, String transportType) {
+        if (!receiving || timeNano < startedAtNanos)
+            return false;
         OpenDroneIdParser.Message<?> message =
-                OpenDroneIdParser.parseData(data, 1, timeNano, logMessageEntry, receiverLocation);
-        if (message == null)
-            return;
-        receiveData(timeNano, mac, macLong, rssi, message, logMessageEntry, transportType);
+                OpenDroneIdParser.parseData(data, offset, timeNano, entry, receiverLocation);
+        return message != null && receiveData(timeNano, address, key, rssi, message, entry, transportType);
+    }
+
+    static long parseAddress(String address) {
+        if (address == null || address.length() != 17)
+            return -1;
+        long result = 0;
+        for (int i = 0; i < address.length(); i++) {
+            char c = address.charAt(i);
+            if (i % 3 == 2) {
+                if (c != ':')
+                    return -1;
+            } else {
+                int digit = Character.digit(c, 16);
+                if (digit < 0 || c > 127)
+                    return -1;
+                result = result * 16 + digit;
+            }
+        }
+        return result;
+    }
+
+    public boolean expireAircraft(long nowNanos) {
+        boolean expired = false;
+        for (Map.Entry<Long, AircraftObject> entry : aircraft.entrySet()) {
+            AircraftObject track = entry.getValue();
+            if (nowNanos - track.getConnection().getTimestamp() >= TRACK_TIMEOUT_NANOS)
+                expired |= aircraft.remove(entry.getKey(), track);
+        }
+        return expired;
     }
 
     @SuppressWarnings("unchecked")
-    void receiveData(long timeNano, String macAddress, long macAddressLong, int rssi,
+    private boolean receiveData(long timeNano, String macAddress, long macAddressLong, int rssi,
                      OpenDroneIdParser.Message<?> message, LogMessageEntry logMessageEntry, String transportType) {
 
-        // Handle connection
+        // Scan and activity callbacks run on the main looper.
+        // Preserve existing tracks when capacity is reached.
         AircraftObject acFound = aircraft.get(macAddressLong);
         boolean isNew = (acFound == null);
+        if (isNew && aircraft.size() >= MAX_TRACKS)
+            return false;
+        if (!isNew) {
+            long previousTimestamp = acFound.getConnection().getTimestamp();
+            if (timeNano < previousTimestamp
+                    || ("Beacon".equals(transportType) && timeNano == previousTimestamp))
+                return false;
+        }
+
+        List<OpenDroneIdParser.Message<?>> messages = null;
+        if (message.header.type == OpenDroneIdParser.Type.MESSAGE_PACK) {
+            messages = decodePack((OpenDroneIdParser.Message<OpenDroneIdParser.MessagePack>) message,
+                    timeNano, logMessageEntry);
+            if (messages == null)
+                return false;
+        }
         AircraftObject ac = isNew ? createNewAircraft(macAddress, macAddressLong) : acFound;
 
         long currentTime = System.currentTimeMillis();
@@ -94,18 +157,22 @@ public class OpenDroneIdDataManager {
         ac.getConnection().setMsgVersion(message.header.version);
         ac.connection.setValue(ac.connection.getValue());
 
+        if (messages == null) {
+            handleMessages(ac, message);
+        } else {
+            for (OpenDroneIdParser.Message<?> decoded : messages)
+                handleMessages(ac, decoded);
+        }
+
         if (isNew) {
             aircraft.put(macAddressLong, ac);
             callback.onNewAircraft(ac);
         }
-
-        if (message.header.type == OpenDroneIdParser.Type.MESSAGE_PACK)
-            handleMessagePack(ac, (OpenDroneIdParser.Message<OpenDroneIdParser.MessagePack>) message, timeNano, logMessageEntry, message.msgCounter);
-        else
-            handleMessages(ac, message);
+        callback.onPacket(ac, timeNano);
 
         // Restore the msgVersion in case the messages embedded in the pack had a different value
         logMessageEntry.setMsgVersion(ac.getConnection().getMsgVersion());
+        return true;
     }
 
     @SuppressWarnings("unchecked")
@@ -254,26 +321,21 @@ public class OpenDroneIdDataManager {
         ac.operatorid.setValue(data);
     }
 
-    private void handleMessagePack(AircraftObject ac, OpenDroneIdParser.Message<OpenDroneIdParser.MessagePack> message,
-                                   long timestamp, LogMessageEntry logMessageEntry, int msgCounter) {
-        OpenDroneIdParser.MessagePack raw = message.payload;
-        if (raw == null)
-            return;
-
-        if (raw.messageSize != Constants.MAX_MESSAGE_SIZE ||
-            raw.messagesInPack <= 0 ||
-            raw.messagesInPack > Constants.MAX_MESSAGES_IN_PACK)
-            return;
-
-        for (int i = 0; i < raw.messagesInPack; i++) {
-            int offset = i*raw.messageSize;
-            byte[] data = Arrays.copyOfRange(raw.messages, offset, offset + raw.messageSize);
-            OpenDroneIdParser.Message<?> subMessage =
-                    OpenDroneIdParser.parseMessage(data, 0, timestamp, logMessageEntry, receiverLocation, msgCounter);
+    private List<OpenDroneIdParser.Message<?>> decodePack(
+            OpenDroneIdParser.Message<OpenDroneIdParser.MessagePack> message,
+            long timestamp, LogMessageEntry logMessageEntry) {
+        OpenDroneIdParser.MessagePack pack = message.payload;
+        List<OpenDroneIdParser.Message<?>> decoded = new ArrayList<>(pack.messagesInPack);
+        for (int i = 0; i < pack.messagesInPack; i++) {
+            int offset = i * pack.messageSize;
+            if (((pack.messages[offset] & 0xff) >>> 4) == OpenDroneIdParser.Type.MESSAGE_PACK.id)
+                return null;
+            OpenDroneIdParser.Message<?> subMessage = OpenDroneIdParser.parseMessage(
+                    pack.messages, offset, timestamp, logMessageEntry, receiverLocation, message.msgCounter);
             if (subMessage == null)
-                return;
-
-            handleMessages(ac, subMessage);
+                return null;
+            decoded.add(subMessage);
         }
+        return decoded;
     }
 }

@@ -1,3 +1,5 @@
+// Modified for the OpenDroneID Receiver customization. Keep aircraft identities out of logcat.
+
 /*
  * Copyright (C) 2019 Intel Corporation
  *
@@ -20,7 +22,6 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -47,7 +48,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.Locale;
 
 public class DeviceList extends Fragment {
-    private static final String TAG = "CustomAdapter";
 
     private AircraftViewModel mModel;
     private ItemAdapter<ListItem> mItemAdapter;
@@ -58,7 +58,6 @@ public class DeviceList extends Fragment {
         final Observer<Set<AircraftObject>> listObserver = aircraftList -> {
             if (aircraftList == null)
                 return;
-            Log.d(TAG, "DeviceList onChanged: " + aircraftList);
             List<ListItem> items = new ArrayList<>();
             for (AircraftObject aircraft : aircraftList) {
                 items.add(new ListItem(aircraft));
@@ -106,7 +105,6 @@ public class DeviceList extends Fragment {
         SelectExtension<ListItem> selectExtension = SelectExtensionKt.getSelectExtension(mAdapter);
         selectExtension.setSelectable(true);
         selectExtension.setSelectionListener((item, selected) -> {
-            Log.d(TAG, "onSelectionChanged: " + item + " selected=" + selected);
             if (selected) {
                 if (mModel.getActiveAircraft().getValue() != item.object) {
                     // only set if different
@@ -188,7 +186,6 @@ public class DeviceList extends Fragment {
 
             observer = identification -> {
                 if (identification != null) {
-                    Log.w(TAG, "on changed: " + identification.getIdType() + ", " + identification.getUasIdAsString() + ", " + this);
                     setIdText(identification);
 
                     assert droneIcon != null;
