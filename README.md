@@ -78,15 +78,17 @@ build_tools="$ANDROID_HOME/build-tools/34.0.0"
 
 ## Install with ADB
 
+Download the APK and SHA-256 checksum from the experimental GitHub pre-release, or build and sign your own copy. Verify a downloaded APK with `shasum -a 256 -c SHA256SUMS`.
+
 Enable USB debugging on the controller, connect it by USB, and accept the debugging prompt. Run these commands from the directory containing the signed APK.
 
 ```sh
 adb devices -l
-adb install -r receiver-dji-release.apk
+adb install -r OpenDroneID-DJI-Receiver-3.7.0-beta.1.apk
 adb shell am start -n org.opendroneid.android/.app.DebugActivity
 ```
 
-The app retains package ID `org.opendroneid.android`. Android updates an already installed copy only when the signing certificate matches. An independently signed build cannot update a differently signed copy of the same package. Preserve that installation and its data if Android reports a signature mismatch. When multiple devices are connected, pass `-s <serial>` after `adb`.
+The app retains package ID `org.opendroneid.android`. Android updates an already installed copy only when the signing certificate matches. An independently signed build cannot update a differently signed copy of the same package. The public APK uses a dedicated public-release signing certificate. Preserve an existing privately signed installation and its data if Android reports a signature mismatch. For rollback, retain the previous compatible APK and back up any exportable data beforehand. An in-place rollback requires a matching certificate and a version code Android accepts. When multiple devices are connected, pass `-s <serial>` after `adb`.
 
 ## Operate
 
