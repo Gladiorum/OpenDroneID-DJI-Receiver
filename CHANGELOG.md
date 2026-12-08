@@ -27,5 +27,6 @@ Based on [OpenDroneID Receiver](https://github.com/opendroneid/receiver-android)
 
 ### Remaining limitations
 
+- The hardened build passed in-place installation and landscape, monitoring-control, preview-control, and history-screen checks on the DJI RC Pro (RM510) running Android 10.
 - The hardened build still needs live RF regression and sustained monitoring tests on the Android 10 RC Pro. Detection-triggered alerts, repeat suppression, re-detection, and populated controller export remain field-unverified.
 - Continuous external SSD logging is not implemented. The build-tool upgrade is deferred to a subsequent release. Detailed security findings are handled privately under [SECURITY.md](SECURITY.md).
