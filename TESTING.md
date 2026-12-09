@@ -12,7 +12,7 @@ The frozen 3.7.0 experimental beta was validated against the original Android re
 
 A clean reference build of frozen commit `9364b4f4fb2871d7c3479beada19f33371b9ff6c` passed release assembly, full release lint, and all eight JVM tests. Both instrumented tests passed on a fresh Android 14 emulator. The fresh lint run reported zero errors and 27 warnings, including nine dependency update notices.
 
-The sanitized publication candidate also passed release assembly, full release lint (zero errors and 27 warnings), all eight JVM tests, and both Android 14 instrumented tests. Its unsigned APK matched the frozen build byte for byte. The public signed APK passed alignment and Android 10 signature verification, installed on a fresh Android 14 emulator, and reached the Android permission prompt.
+The sanitized publication candidate also passed release assembly, full release lint (zero errors and 27 warnings), all eight JVM tests, and both Android 14 instrumented tests. Its unsigned APK matched the frozen build byte for byte. An independently signed test APK passed alignment and Android 10 signature verification, installed on a fresh Android 14 emulator, and reached the Android permission prompt.
 
 Run the local suite from `Android` with `sh gradlew :app:testDebugUnitTest`. With only the intended API 34 emulator connected, run `sh gradlew :app:connectedDebugAndroidTest`.
 

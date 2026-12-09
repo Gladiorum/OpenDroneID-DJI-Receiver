@@ -5,11 +5,9 @@
 This customization is based on OpenDroneID Receiver commit
 `a2d8e03561fdf94330fed81ebe95366c4388107d` in
 [opendroneid/receiver-android](https://github.com/opendroneid/receiver-android).
-The local clone reflog records this commit at checkout, and the pre-change
-rollback metadata records the same hash. The upstream RIDF capture and its
-opt-in setting are already present in that revision. The checkout has no
-additional commits beyond it. The inventory compares the complete working
-tree with that revision, including new files outside the Git index.
+The upstream RIDF capture and its opt-in setting are already present in that revision.
+This inventory describes the DJI controller changes against that baseline.
+Publication preserves upstream author names and attribution in a sanitized Git history.
 
 The upstream Apache 2.0 license and existing attribution files remain in
 `LICENSE` and `Legal_notices/`. Modified text files carry their own notices.
